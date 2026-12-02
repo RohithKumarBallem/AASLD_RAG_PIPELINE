@@ -1,0 +1,8 @@
+# Flink 1.18 with Python + PyFlink and this package, for the ingest job.
+FROM flink:1.18.1-scala_2.12-java11
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip python3-dev \
+    && ln -sf /usr/bin/python3 /usr/bin/python && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/aasld
+COPY pyproject.toml ./
+COPY aasld_rag ./aasld_rag
+RUN pip3 install --no-cache-dir --break-system-packages "apache-flink==1.18.1" ".[cloud]"

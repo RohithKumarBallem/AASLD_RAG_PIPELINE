@@ -1,0 +1,79 @@
+# Full stack: PostgreSQL + Elasticsearch + HDFS + Flink + API.
+# Vertex AI Vector Search is a managed Google Cloud service, so it is not run here:
+# set AASLD_GCP_PROJECT / AASLD_VERTEX_* and provide Google credentials (see README).
+services:
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_USER: aasld, POSTGRES_PASSWORD: aasld, POSTGRES_DB: aasld }
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U aasld"], interval: 5s, retries: 10 }
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
+    environment: { discovery.type: single-node, xpack.security.enabled: "false", ES_JAVA_OPTS: "-Xms512m -Xmx512m" }
+    ports: ["9200:9200"]
+    volumes: [esdata:/usr/share/elasticsearch/data]
+    healthcheck: { test: ["CMD-SHELL", "curl -sf localhost:9200/_cluster/health"], interval: 10s, retries: 20 }
+
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    environment: { CLUSTER_NAME: aasld }
+    env_file: [deploy/hadoop.env]
+    ports: ["9870:9870", "8020:8020"]
+    volumes: [nn:/hadoop/dfs/name]
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    env_file: [deploy/hadoop.env]
+    environment: { SERVICE_PRECONDITION: "namenode:9870" }
+    depends_on: [namenode]
+    volumes: [dn:/hadoop/dfs/data]
+
+  hdfs-load:
+    # one-shot: uploads the cleaned guideline JSON to HDFS as NDJSON (runs inside the
+    # compose network so WebHDFS's datanode redirect resolves)
+    build: { context: ., dockerfile: Dockerfile }
+    command: ["aasld", "hdfs-load", "--data-dir", "/data/cleaned_data"]
+    environment: { AASLD_HDFS_URL: "http://namenode:9870" }
+    volumes: ["./Pipeline-1 Outputs/cleaned_data:/data/cleaned_data:ro"]
+    depends_on: [datanode]
+    restart: "no"
+
+  flink-jobmanager:
+    build: { context: ., dockerfile: deploy/Dockerfile.flink }
+    command: jobmanager
+    environment: &flink_env
+      FLINK_PROPERTIES: "jobmanager.rpc.address: flink-jobmanager"
+      AASLD_BACKEND: cloud
+      AASLD_POSTGRES_DSN: postgresql://aasld:aasld@postgres:5432/aasld
+      AASLD_ES_URL: http://elasticsearch:9200
+      AASLD_GCP_PROJECT: ${AASLD_GCP_PROJECT:-}
+      AASLD_VERTEX_INDEX_ID: ${AASLD_VERTEX_INDEX_ID:-}
+      AASLD_VERTEX_ENDPOINT_ID: ${AASLD_VERTEX_ENDPOINT_ID:-}
+      GOOGLE_APPLICATION_CREDENTIALS: /secrets/gcp.json
+    ports: ["8081:8081"]
+    volumes: ["${GOOGLE_CREDENTIALS_FILE:-/dev/null}:/secrets/gcp.json:ro"]
+    depends_on: { postgres: { condition: service_healthy }, elasticsearch: { condition: service_healthy } }
+
+  flink-taskmanager:
+    build: { context: ., dockerfile: deploy/Dockerfile.flink }
+    command: taskmanager
+    environment: *flink_env
+    volumes: ["${GOOGLE_CREDENTIALS_FILE:-/dev/null}:/secrets/gcp.json:ro"]
+    depends_on: [flink-jobmanager]
+
+  api:
+    build: .
+    environment:
+      AASLD_POSTGRES_DSN: postgresql://aasld:aasld@postgres:5432/aasld
+      AASLD_ES_URL: http://elasticsearch:9200
+      AASLD_GCP_PROJECT: ${AASLD_GCP_PROJECT:-}
+      AASLD_VERTEX_INDEX_ID: ${AASLD_VERTEX_INDEX_ID:-}
+      AASLD_VERTEX_ENDPOINT_ID: ${AASLD_VERTEX_ENDPOINT_ID:-}
+      GOOGLE_APPLICATION_CREDENTIALS: /secrets/gcp.json
+    volumes: ["${GOOGLE_CREDENTIALS_FILE:-/dev/null}:/secrets/gcp.json:ro"]
+    ports: ["8000:8000"]
+    depends_on: { postgres: { condition: service_healthy }, elasticsearch: { condition: service_healthy } }
+
+volumes: { pgdata: {}, esdata: {}, nn: {}, dn: {} }
