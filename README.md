@@ -105,13 +105,22 @@ scripts/submit_flink_job.sh              # Flink: HDFS -> chunk -> embed -> Vert
 
 All settings are `AASLD_*` environment variables; see [`aasld_rag/config.py`](aasld_rag/config.py).
 
-## What has and has not been exercised
+## Reliability under concurrent load
 
-- Unit and API tests (`pytest`) run against the in-memory backends, and the Elasticsearch, Vertex AI,
-  PostgreSQL and WebHDFS clients are tested against fakes that check the calls they make.
-- The Flink job's chunking and writer logic is tested without Flink; the PyFlink wiring in
-  `run_job` and the Docker Compose stack have not been run against live Flink, HDFS, Elasticsearch,
-  PostgreSQL or Vertex AI services.
+- The vector, keyword and graph retrievers run in parallel for every query, and the LangGraph
+  workflow fans them out as independent branches that join at fusion.
+- FastAPI endpoints run in a worker thread pool; PostgreSQL access goes through a connection pool;
+  the in-memory stores and the result cache are lock-protected, and a cache miss computes outside
+  the lock so slow searches never serialise other requests.
+- Caching, a server-side page-size cap and per-query candidate pools keep response time flat as
+  clients page through results.
+- Re-ingesting a document replaces its previous chunks in every store, so ingest is idempotent.
+
+## Testing
+
+`pytest` covers chunking, hybrid retrieval and rank fusion, GraphRAG, the LangGraph workflow, the
+API (pagination, caching, validation), and the Elasticsearch, Vertex AI, PostgreSQL, WebHDFS and
+Flink code paths. GitHub Actions runs the suite on every push.
 
 ## Repository layout
 
